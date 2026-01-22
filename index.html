@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Vision Pipeline Editor</title>
+<style>
+body { font-family: Arial; padding: 20px; }
+table { border-collapse: collapse; width: 100%; margin-top: 15px; }
+th, td { border: 1px solid #ccc; padding: 6px; vertical-align: top; }
+th { background: #eee; }
+.port { font-size: 12px; }
+.edge { font-size: 12px; color: #333; margin-bottom: 6px; }
+.special { background: #f6faff; font-weight: bold; }
+button { cursor: pointer; }
+</style>
+</head>
+<body>
+
+<h2>📄 Vision JSON Pipeline Editor</h2>
+<input type="file" id="fileInput" accept=".json">
+<button id="copyAllBtnJSON">📋 Copy All</button>
+<button id="copyPipelineBtn">🔀 Copy Pipeline</button>
+<button id="saveBtn">💾 Save JSON</button>
+
+<table>
+<thead>
+<tr>
+  <th>Name</th>
+  <th>NodeID</th>
+  <th>Ports</th>
+  <th>Edges</th>
+  <th>Action</th>
+</tr>
+</thead>
+<tbody id="tbody"></tbody>
+</table>
+
+<script>
+/* ================= COPY ALL JSON ================= */
+document.getElementById("copyAllBtnJSON").addEventListener("click", copyAllJson);
+
+function copyAllJson() {
+  if (!jsonData) {
+    alert("❌ Chưa có JSON để copy");
+    return;
+  }
+
+  const text = JSON.stringify(jsonData, null, 2);
+
+  navigator.clipboard.writeText(text)
+    .then(() => {
+      alert("✅ Đã copy toàn bộ JSON vào clipboard");
+    })
+    .catch(err => {
+      console.error(err);
+      alert("❌ Copy thất bại (trình duyệt không cho phép)");
+    });
+}
+
+/* ================= END COPY ALL JSON ================= */
+/* ================= COPY PIPELINE ================= */
+document.getElementById("copyPipelineBtn").onclick = copyWholePipeline;
+
+function copyWholePipeline() {
+  if (!jsonData) return;
+
+  const portMap = {};
+  const nodeMap = {};
+  const newModules = [];
+
+  // 1️⃣ Clone modules
+  jsonData.ModuleNodes.forEach(mod => {
+    const newMod = JSON.parse(JSON.stringify(mod));
+
+    // NodeID
+    const newNodeID = crypto.randomUUID();
+    nodeMap[mod.NodeID] = newNodeID;
+    newMod.NodeID = newNodeID;
+    newMod.Name += " (Copy)";
+
+    // Ports
+    newMod.Ports.forEach(p => {
+      const newPortID = crypto.randomUUID();
+      portMap[p.ID] = newPortID;
+      p.ID = newPortID;
+    });
+
+    // EndSubroutine
+    if (newMod.EndSubroutine) {
+      newMod.EndSubroutine.NodeID = crypto.randomUUID();
+      newMod.EndSubroutine.Ports.forEach(p => {
+        const newPortID = crypto.randomUUID();
+        portMap[p.ID] = newPortID;
+        p.ID = newPortID;
+      });
+    }
+
+    newModules.push(newMod);
+  });
+
+  // 2️⃣ Clone edges
+  const newEdges = jsonData.Edges
+    .filter(e =>
+      portMap[e.SourcePortID] && portMap[e.DestPortID]
+    )
+    .map(e => ({
+      ID: crypto.randomUUID(),
+      PriorityWeight: e.PriorityWeight,
+      SourcePortID: portMap[e.SourcePortID],
+      DestPortID: portMap[e.DestPortID]
+    }));
+
+  // 3️⃣ Nối Root → pipeline mới
+  const rootOut = jsonData.RootNode.Ports.find(p => p.Type === 1);
+  const firstModule = newModules[0];
+  const firstInput = firstModule.Ports.find(p => p.Type === 0);
+
+  if (rootOut && firstInput) {
+    newEdges.unshift({
+      ID: crypto.randomUUID(),
+      PriorityWeight: -1,
+      SourcePortID: rootOut.ID,
+      DestPortID: firstInput.ID
+    });
+  }
+
+  // 4️⃣ Push toàn bộ
+  jsonData.ModuleNodes.push(...newModules);
+  jsonData.Edges.push(...newEdges);
+
+  render();
+}
+/* =================END COPY PIPELINE========================*/
+
+let jsonData = null;
+const tbody = document.getElementById("tbody");
+const portToNodeName = {};
+/* ================= FILE LOAD ================= */
+
+document.getElementById("fileInput").addEventListener("change", e => {
+  const reader = new FileReader();
+  reader.onload = ev => {
+    jsonData = JSON.parse(ev.target.result);
+    render();
+  };
+  reader.readAsText(e.target.files[0]);
+});
+
+/* ================= UTIL ================= */
+
+function findPort(portID) {
+  for (const n of jsonData.ModuleNodes) {
+    for (const p of n.Ports || [])
+      if (p.ID === portID) return p;
+
+    if (n.EndSubroutine) {
+      for (const p of n.EndSubroutine.Ports || [])
+        if (p.ID === portID) return p;
+    }
+  }
+
+  for (const p of jsonData.RootNode?.Ports || [])
+    if (p.ID === portID) return p;
+
+  for (const p of jsonData.EndNode?.Ports || [])
+    if (p.ID === portID) return p;
+
+  return null;
+}
+
+/* ================= RENDER CORE ================= */
+
+function render() {
+  tbody.innerHTML = "";
+
+  const nodes = {};
+  const edgesFrom = {};
+
+  function addNode(key, node, label) {
+    nodes[key] = { key, node, label };
+    node.Ports?.forEach(p => {
+      p.__nodeKey = key;
+      portToNodeName[p.ID] = label;
+    });
+  }
+  // Modules + EndSub
+  jsonData.ModuleNodes.forEach(n => {
+    addNode(n.NodeID, n, n.Name);
+
+    if (n.EndSubroutine) {
+      const esKey = `${n.NodeID}::EndSub`;
+      addNode(esKey, n.EndSubroutine, `EndSubroutine (${n.Name})`);
+    }
+  });
+
+  // Root / End
+  addNode(jsonData.RootNode.NodeID, jsonData.RootNode, "RootNode");
+  addNode(jsonData.EndNode.NodeID, jsonData.EndNode, "EndNode");
+
+  // Build edge map
+  jsonData.Edges.forEach(e => {
+    const src = findPort(e.SourcePortID);
+    const dst = findPort(e.DestPortID);
+    if (!src || !dst) return;
+
+    const from = src.__nodeKey;
+    const to = dst.__nodeKey;
+
+    if (!edgesFrom[from]) edgesFrom[from] = [];
+    edgesFrom[from].push({ to, edge: e });
+  });
+
+  const visited = new Set();
+
+  function dfs(nodeKey) {
+    if (visited.has(nodeKey)) return;
+    visited.add(nodeKey);
+
+    const item = nodes[nodeKey];
+    if (!item) return;
+
+    if (item.label === "RootNode" || item.label === "EndNode") {
+      renderSpecial(item.label, item.node);
+    } else if (item.label.startsWith("EndSubroutine")) {
+      renderEndSub(item.node, item.label);
+    } else {
+      renderRow(item.node);
+    }
+
+    (edgesFrom[nodeKey] || []).forEach(e => dfs(e.to));
+  }
+
+  dfs(jsonData.RootNode.NodeID);
+}
+
+/* ================= RENDER PARTS ================= */
+
+function renderPorts(ports = []) {
+  return ports.map(p =>
+    `<div class="port">${p.Type === 0 ? "IN" : "OUT"} | ${p.ID}</div>`
+  ).join("");
+}
+
+function renderEdges(ports = []) {
+  return ports
+    .filter(p => p.Type === 1)
+    .flatMap(p =>
+      jsonData.Edges
+        .filter(e => e.SourcePortID === p.ID)
+        .map(e => {
+          const srcName = portToNodeName[p.ID] || "Unknown";
+          const dstName = portToNodeName[e.DestPortID] || "Unknown";
+
+          return `
+            <div class="edge">
+              <b>${srcName}</b> (OUT: ${p.ID})<br>
+              → <b>${dstName}</b> (IN: ${e.DestPortID})<br>
+              <i>EdgeID: ${e.ID}</i>
+            </div>
+          `;
+        })
+    ).join("");
+}
+
+function renderRow(node) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td>${node.Name}</td>
+    <td>${node.NodeID}</td>
+    <td>${renderPorts(node.Ports)}</td>
+    <td>${renderEdges(node.Ports)}</td>
+    <td><button>📄 Copy</button></td>
+  `;
+  tr.querySelector("button").onclick = () => duplicateModule(node);
+  tbody.appendChild(tr);
+}
+
+function renderEndSub(node, label) {
+  const tr = document.createElement("tr");
+  tr.className = "special";
+  tr.innerHTML = `
+    <td>${label}</td>
+    <td>${node.NodeID}</td>
+    <td>${renderPorts(node.Ports)}</td>
+    <td>${renderEdges(node.Ports)}</td>
+    <td>-</td>
+  `;
+  tbody.appendChild(tr);
+}
+
+function renderSpecial(name, node) {
+  const tr = document.createElement("tr");
+  tr.className = "special";
+  tr.innerHTML = `
+    <td>${name}</td>
+    <td>${node.NodeID}</td>
+    <td>${renderPorts(node.Ports)}</td>
+    <td>-</td>
+    <td>-</td>
+  `;
+  tbody.appendChild(tr);
+}
+
+/* ================= COPY MODULE ================= */
+
+function duplicateModule(module) {
+  const newModule = JSON.parse(JSON.stringify(module));
+
+  const portMap = {};
+  newModule.NodeID = crypto.randomUUID();
+  newModule.Name += " (Copy)";
+
+  newModule.Ports.forEach(p => {
+    const newId = crypto.randomUUID();
+    portMap[p.ID] = newId;
+    p.ID = newId;
+  });
+
+  const oldIn = module.Ports.find(p => p.Type === 0);
+  const newIn = newModule.Ports.find(p => p.Type === 0);
+  const newOut = newModule.Ports.find(p => p.Type === 1);
+
+  jsonData.Edges.forEach(e => {
+    if (oldIn && e.DestPortID === oldIn.ID) {
+      e.DestPortID = newIn.ID;
+    }
+  });
+
+  if (oldIn && newOut) {
+    jsonData.Edges.push({
+      ID: crypto.randomUUID(),
+      PriorityWeight: -1,
+      SourcePortID: newOut.ID,
+      DestPortID: oldIn.ID
+    });
+  }
+
+  jsonData.ModuleNodes.push(newModule);
+  render();
+}
+
+/* ================= SAVE ================= */
+
+document.getElementById("saveBtn").onclick = () => {
+  const blob = new Blob(
+    [JSON.stringify(jsonData, null, 2)],
+    { type: "application/json" }
+  );
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "vision_pipeline_saved.json";
+  a.click();
+};
+</script>
+
+</body>
+</html>

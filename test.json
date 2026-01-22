@@ -1,0 +1,16 @@
+{
+   "book": [
+      {
+         "id":"01",
+         "name": "Nhà Giả Kim",
+         "edition": "3",
+         "author": "Paulo Coelho"
+      },
+      {
+         "id":"02",
+         "name": "Hướng Nội",
+         "edition": "2",
+         "author": "Susan Cain"
+      }
+   ]
+}
